@@ -201,17 +201,6 @@
         </div>
     </div>
 
-    <!-- ICS UPLOAD MODAL -->
-    <div id="uploadModal" class="modal">
-        <div class="modal-content">
-            <h2 style="margin-top:0; font-size: 1.2rem;">Update ICS Calendar</h2>
-            <p style="font-size:0.8rem; color:#64748b;">Upload a new <code>events.ics</code> calendar file directly to your GitHub repository.</p>
-            <input type="file" id="icsInput" accept=".ics" style="margin-bottom:15px; width: 100%;">
-            <button id="uploadBtn" style="background:var(--success); width:100%;" onclick="handleIcsUpload()">UPLOAD TO GITHUB</button><br><br>
-            <button onclick="closeModal('uploadModal')" style="background:#94a3b8; width:100%;">Cancel</button>
-        </div>
-    </div>
-
     <!-- TOP HEADER -->
     <div class="header">
         <button style="background:var(--dark); width:70px;" onclick="changeMonth(-1)">◀ PREV</button>
@@ -219,7 +208,7 @@
             <h2 id="monthLabel">Month Year</h2>
             <div class="btn-group">
                 <button class="crew-btn" onclick="openModal('djModal')">CREW</button>
-                <button class="ics-btn" onclick="openModal('uploadModal')">ICS</button>
+                <button id="rssSyncBtn" class="ics-btn" onclick="refreshRssFeed()">SYNC RSS</button>
                 <button class="todo-btn" onclick="toggleTodoPanel()">📋 TO-DO</button>
             </div>
         </div>
@@ -249,7 +238,7 @@
             <option value="karaoke">🎤 Karaoke</option>
         </select>
 
-        <span id="totalEventsBadge" class="total-badge">Total Imported: 0</span>
+        <span id="totalEventsBadge" class="total-badge">Total Shows: 0</span>
         <span class="today-link" onclick="goToToday()">Jump to Today</span>
     </div>
 
