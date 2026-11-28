@@ -3,40 +3,41 @@
 // ==========================================
 const RSS_FEED_URL = 'https://www.djreservations.com/RSS.axd?id=651584f5-e268-4f5f-a7df-2d5265c21a9e';
 
-function cleanRssText(str) {
-    if (!str) return "";
-    return str
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/p>/gi, '\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;/gi, "'")
-        .trim();
-}
-
-function stripOnSiteText(str) {
-    if (!str) return '';
-    return str
-        .replace(/\(On[-_ ]*Site Location:\s*([^)]*)\)/gi, '$1')
-        .replace(/\bON[-_ /]*SITE\b/gi, '')
-        .replace(/\bONSITE\b/gi, '')
-        .replace(/\s{2,}/g, ' ')
-        .trim();
-}
-
 function isOnSiteEvent(data) {
-    if (!data) return false;
-    const onSiteRegex = /(?:^|[\s_#(\[/,.:;!?-])(?:ON[-_ /]*SITE|ONSITE)(?:$|[\s_#)\]/,.:;!?-])/i;
-    if (data.type && onSiteRegex.test(data.type)) return true;
-    if (data.client && onSiteRegex.test(data.client)) return true;
-    if (data.status && onSiteRegex.test(data.status)) return true;
-    if (data.loc) {
-        const locClean = data.loc.replace(/\(On[-_ ]*Site Location:[^)]*\)/gi, '').trim();
-        if (/^(?:ON[-_ /]*SITE|ONSITE)$/i.test(locClean)) return true;
-    }
+    // Kept for backwards compatibility with app.js filter checks.
+    // All items in this DJ Reservations feed are real shows.
     return false;
+}
+
+function parseMonthNameDate(dateText) {
+    if (!dateText) return "";
+    const parsed = new Date(dateText.trim() + " 12:00:00");
+    if (isNaN(parsed)) return "";
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function formatDjName(rawName) {
+    if (!rawName) return "";
+    // Converts "Jensen, Lane" -> "Lane" or keeps matching roster name
+    const trimmed = rawName.trim();
+    if (!trimmed) return "";
+    if (trimmed.includes(',')) {
+        const parts = trimmed.split(',');
+        const first = parts[1].trim();
+        const last = parts[0].trim();
+        // Check if djSettings uses First Name only (e.g., "Lane") or Full Name ("Lane Jensen")
+        if (typeof djSettings !== 'undefined' && djSettings.length > 0) {
+            const exactFirst = djSettings.find(d => d.name.toLowerCase() === first.toLowerCase());
+            if (exactFirst) return exactFirst.name;
+            const exactFull = djSettings.find(d => d.name.toLowerCase() === `${first} ${last}`.toLowerCase());
+            if (exactFull) return exactFull.name;
+        }
+        return first;
+    }
+    return trimmed;
 }
 
 async function loadIcalData() {
@@ -72,106 +73,102 @@ async function loadIcalData() {
 
     if (!xmlText) return [];
 
-    // 3. Parse RSS XML into Show Objects
+    // 3. Parse RSS XML & HTML Description Tables
     const parser = new DOMParser();
     const xmlDoc = parser.parseFromString(xmlText, "text/xml");
     const items = Array.from(xmlDoc.querySelectorAll("item"));
     const events = [];
 
     items.forEach((item, index) => {
-        const title = cleanRssText(item.querySelector("title")?.textContent || "");
         const rawDesc = item.querySelector("description")?.textContent || "";
-        const cleanDesc = cleanRssText(rawDesc);
-        const fullText = `${title}\n${cleanDesc}`;
-
-        // Extract Event ID (looks for #12345 or Event ID: 12345)
-        const idMatch = fullText.match(/(?:#|Event\s*ID\s*[:#]?\s*)(\d{3,7})/i);
-        const id = idMatch ? String(idMatch[1]) : String(1000 + index);
-
-        // Extract Date (supports YYYY-MM-DD or MM/DD/YYYY)
-        let dateStr = "";
-        const isoDateMatch = fullText.match(/(\d{4}-\d{2}-\d{2})/);
-        const usDateMatch = fullText.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-        if (isoDateMatch) {
-            dateStr = isoDateMatch[1];
-        } else if (usDateMatch) {
-            const m = usDateMatch[1].padStart(2, '0');
-            const d = usDateMatch[2].padStart(2, '0');
-            const y = usDateMatch[3];
-            dateStr = `${y}-${m}-${d}`;
-        } else {
-            const pubDate = item.querySelector("pubDate")?.textContent;
-            if (pubDate) {
-                const parsed = new Date(pubDate);
-                if (!isNaN(parsed)) dateStr = parsed.toISOString().split('T')[0];
+        
+        // Parse the HTML table inside <description> using DOMParser
+        const descDoc = parser.parseFromString(rawDesc, "text/html");
+        const cells = Array.from(descDoc.querySelectorAll("td"));
+        
+        const fields = {};
+        for (let i = 0; i < cells.length - 1; i++) {
+            const label = cells[i].textContent.replace(':', '').trim().toLowerCase();
+            if (['id', 'client', 'date', 'time', 'primary dj', 'second dj', 'status', 'type', 'dress code', 'location', 'hotel'].includes(label)) {
+                fields[label] = cells[i + 1];
             }
         }
+
+        const id = fields['id'] ? fields['id'].textContent.trim() : String(1000 + index);
+        const client = fields['client'] ? fields['client'].textContent.trim() : "Private Client";
+        const dateStr = fields['date'] ? parseMonthNameDate(fields['date'].textContent) : "";
         if (!dateStr) return;
 
-        // Extract Times (Setup, Start, End)
-        const setupMatch = cleanDesc.match(/Setup(?:\s*Time)?\s*[:=-]\s*([0-9:]+\s*[APMapm]{2})/i);
-        const startMatch = cleanDesc.match(/(?:Event\s*)?Start(?:\s*Time)?\s*[:=-]\s*([0-9:]+\s*[APMapm]{2})/i);
-        const endMatch = cleanDesc.match(/(?:Event\s*)?End(?:\s*Time)?\s*[:=-]\s*([0-9:]+\s*[APMapm]{2})/i);
-        const rangeMatch = cleanDesc.match(/(\d{1,2}:\d{2}\s*[APMapm]{2})\s*(?:-|to)\s*(\d{1,2}:\d{2}\s*[APMapm]{2})/i);
+        // Parse Time: "From 7:00 PM to 10:00 PM (Setup at 6:00 PM)"
+        const timeText = fields['time'] ? fields['time'].textContent.trim() : "";
+        const rangeMatch = timeText.match(/From\s+([0-9:]+\s*[APMapm]{2})\s+to\s+([0-9:]+\s*[APMapm]{2})/i);
+        const setupMatch = timeText.match(/Setup\s+at\s+([0-9:]+\s*[APMapm]{2})/i);
 
-        const showStart = startMatch ? startMatch[1].replace(/\s+/g, ' ').toUpperCase() : (rangeMatch ? rangeMatch[1].replace(/\s+/g, ' ').toUpperCase() : "4:00 PM");
-        const end = endMatch ? endMatch[1].replace(/\s+/g, ' ').toUpperCase() : (rangeMatch ? rangeMatch[2].replace(/\s+/g, ' ').toUpperCase() : "10:00 PM");
-        const setup = setupMatch ? setupMatch[1].replace(/\s+/g, ' ').toUpperCase() : showStart;
+        const showStart = rangeMatch ? rangeMatch[1].toUpperCase() : "TBD";
+        const end = rangeMatch ? rangeMatch[2].toUpperCase() : "TBD";
+        const setup = setupMatch ? setupMatch[1].toUpperCase() : showStart;
 
-        // Extract Location / Venue Address & On-Site Area
-        const locMatch = cleanDesc.match(/(?:Location|Venue|Address)\s*[:=-]\s*([^\n]+)/i);
-        const rawLoc = locMatch ? locMatch[1].trim() : "Location TBD";
-        const siteMatch = rawLoc.match(/\(On[-_ ]*Site Location:\s*([^)]+)\)/i)
-            || cleanDesc.match(/(?:Site Name|On[-_ ]*Site Location|Room|Specific Location|Area)\s*[:=-]\s*([^\n]+)/i);
-        const extractedSite = siteMatch ? siteMatch[1].trim() : "";
+        const status = fields['status'] ? fields['status'].textContent.trim().toUpperCase() : "BOOKED AND PAID";
+        const type = fields['type'] ? fields['type'].textContent.trim().toUpperCase() : "EVENT";
 
-        // Extract Event Type & Client Name
-        const typeDescMatch = cleanDesc.match(/(?:Type|Event Type)\s*[:=-]\s*([^\n]+)/i);
-        let type = typeDescMatch ? typeDescMatch[1].trim() : "EVENT";
-        let client = title
-            .replace(/^#\d+\s*[-:]?\s*/, '')
-            .replace(/^\d{1,2}\/\d{1,2}\/\d{4}\s*[-:]\s*/, '')
-            .replace(/DJ Event for /gi, '')
-            .trim();
+        // Parse Location HTML cell (preserves <br/> line breaks)
+        let loc = "Location TBD";
+        let siteName = "";
+        if (fields['location']) {
+            const locHtml = fields['location'].innerHTML;
+            const locLines = locHtml
+                .split(/<br\s*\/?>/i)
+                .map(line => line.replace(/<[^>]+>/g, '').trim())
+                .filter(Boolean);
 
-        const titleParts = client.split(/\s+-\s+/);
-        if (titleParts.length >= 2 && !typeDescMatch) {
-            type = titleParts[0].toUpperCase();
-            client = titleParts.slice(1).join(' - ').trim();
+            const addressLines = [];
+            locLines.forEach(line => {
+                if (/^On Site Location:/i.test(line)) {
+                    const val = line.replace(/^On Site Location:\s*/i, '').trim();
+                    // Only save site_name if it's a specific spot like "BACKYARD" rather than generic "ON-SITE"
+                    if (val && val.toUpperCase() !== 'ON-SITE' && val.toUpperCase() !== 'ONSITE') {
+                        siteName = val;
+                    }
+                } else if (!/^Web Site:/i.test(line) && !/^Contact:/i.test(line) && !/^\(\d{3}\)\s*\d{3}-\d{4}/.test(line)) {
+                    addressLines.push(line);
+                }
+            });
+            if (addressLines.length > 0) {
+                loc = addressLines.join(', ');
+            }
         }
 
-        // Extract Booking Status
-        let status = "BOOKED AND PAID";
-        const statusDescMatch = cleanDesc.match(/(?:Status|Event Status)\s*[:=-]\s*([^\n]+)/i);
-        if (statusDescMatch) {
-            status = statusDescMatch[1].trim().toUpperCase();
-        } else if (/CONTRACT SENT|WAITING ON PAYMENT|PENDING/i.test(fullText)) {
-            status = "CONTRACT SENT - WAITING ON PAYMENT";
-        } else if (/UNCONFIRMED|CANCELLED|INQUIRY/i.test(fullText)) {
-            status = "UNCONFIRMED";
+        // Auto-sync DJ assignment from RSS feed if not manually overridden in Google Sheets
+        const rssPrimary = fields['primary dj'] ? formatDjName(fields['primary dj'].textContent) : "";
+        const rssSecondary = fields['second dj'] ? formatDjName(fields['second dj'].textContent) : "";
+
+        if (rssPrimary || rssSecondary) {
+            const existingIdx = assignments.findIndex(a => String(a.id) === String(id));
+            if (existingIdx === -1) {
+                assignments.push({
+                    id: String(id),
+                    primary: rssPrimary,
+                    secondary: rssSecondary
+                });
+            } else if (!assignments[existingIdx].primary && !assignments[existingIdx].secondary) {
+                assignments[existingIdx].primary = rssPrimary;
+                assignments[existingIdx].secondary = rssSecondary;
+            }
         }
 
-        // Extract Client Email if present
-        const emailMatch = cleanDesc.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
-        const client_email = emailMatch ? emailMatch[1].trim() : "";
-
-        const eventObj = {
+        events.push({
             id: id,
             date: dateStr,
-            client: stripOnSiteText(client) || "Private Client",
-            type: stripOnSiteText(type) || "EVENT",
+            client: client,
+            type: type,
             setup: setup,
             showStart: showStart,
             end: end,
-            loc: stripOnSiteText(rawLoc.replace(/\(On[-_ ]*Site Location:[^)]*\)/gi, '')) || "Location TBD",
-            site_name: stripOnSiteText(extractedSite),
-            status: stripOnSiteText(status),
-            client_email: client_email
-        };
-
-        if (!isOnSiteEvent(eventObj)) {
-            events.push(eventObj);
-        }
+            loc: loc,
+            site_name: siteName,
+            status: status,
+            client_email: ""
+        });
     });
 
     return events;
