@@ -3,7 +3,6 @@
 // ==========================================
 const scriptURL = 'https://script.google.com/macros/s/AKfycbxcpYGZc2Wp1R2PpzEJH6H8Gojz6h6Oqe-q2MqyqxXVfNv23ZTH97CJUaqs4pdQ0aR9/exec'; 
 
-const GITHUB_REPO = 'ljensenpdx/DJTimeOffTracker'; 
 const GMAPS_API_KEY = 'AIzaSyA86LiHXWFpQj_0hIDEWHnJrIDno6F123I';
 
 let viewDate = new Date();
@@ -129,7 +128,7 @@ async function init() {
                 showData = await loadIcalData();
             }
         } catch(e) {
-            console.error("Failed to parse calendar events", e);
+            console.error("Failed to parse live RSS events", e);
             showData = [];
         }
 
@@ -137,6 +136,48 @@ async function init() {
         switchView(currentViewMode);
         render();
         if (typeof renderTodoPanel === 'function') renderTodoPanel();
+    }
+}
+
+async function refreshRssFeed(isRetry = false) {
+    const btn = document.getElementById('rssSyncBtn');
+    const loader = document.getElementById('loading-overlay');
+    if (btn) {
+        btn.innerText = isRetry ? "RETRYING..." : "SYNCING...";
+        btn.disabled = true;
+    }
+    if (loader) loader.style.display = 'flex';
+
+    try {
+        showData = await loadIcalData(true);
+        render();
+        if (typeof renderTodoPanel === 'function') renderTodoPanel();
+        alert(`Synced ${showData.length} shows from DJ Reservations!`);
+    } catch (e) {
+        if (loader) loader.style.display = 'none';
+
+        if (isRetry) {
+            alert("Still unable to read the RSS feed. Make sure you are signed in at www.djreservations.com and try clicking SYNC RSS again.");
+        } else {
+            const loginWin = window.open('https://www.djreservations.com', 'djResLogin', 'width=1000,height=750');
+            if (loginWin) {
+                const timer = setInterval(() => {
+                    if (loginWin.closed) {
+                        clearInterval(timer);
+                        refreshRssFeed(true);
+                    }
+                }, 600);
+            } else {
+                alert("Pop-up blocked. Opening www.djreservations.com in a new tab—log in there, then click SYNC RSS again.");
+                window.open('https://www.djreservations.com', '_blank');
+            }
+        }
+    } finally {
+        if (loader) loader.style.display = 'none';
+        if (btn) {
+            btn.innerText = "SYNC RSS";
+            btn.disabled = false;
+        }
     }
 }
 
@@ -616,44 +657,6 @@ function saveAllColors() {
     const updates = Array.from(document.querySelectorAll('.dj-edit-row')).filter(r => r.dataset.name).map(row => ({ name: row.dataset.name, color: row.querySelector('input[type="color"]').value })); 
     submitHiddenForm({ action: 'saveColors', updates: updates }); 
     setTimeout(() => location.reload(), 2000); 
-}
-
-function handleIcsUpload() { 
-    const fI = document.getElementById('icsInput'); 
-    if (!fI.files[0]) return alert("Select file"); 
-    let token = localStorage.getItem('gh_token'); 
-    if (!token) { 
-        token = prompt("Enter Token:"); 
-        if (token) localStorage.setItem('gh_token', token); 
-    } 
-    if (!token) return; 
-    const btn = document.getElementById('uploadBtn'); 
-    btn.innerText = "UPLOADING..."; 
-    btn.disabled = true; 
-    fI.files[0].text().then(c => { 
-        const b64 = btoa(unescape(encodeURIComponent(c))); 
-        fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/events.ics`, { 
-            headers: { 'Authorization': `token ${token}` } 
-        }).then(res => res.json()).then(data => { 
-            return fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/events.ics`, { 
-                method: 'PUT', 
-                headers: { 'Authorization': `token ${token}`, 'Content-Type': 'application/json' }, 
-                body: JSON.stringify({ message: `Update ICS`, content: b64, sha: data.sha }) 
-            }); 
-        }).then(res => { 
-            if (res.ok) { 
-                alert("Success!"); 
-                location.reload(); 
-            } else { 
-                throw new Error(); 
-            } 
-        }).catch(() => { 
-            alert("Failed."); 
-            localStorage.removeItem('gh_token'); 
-            btn.innerText = "UPLOAD"; 
-            btn.disabled = false; 
-        }); 
-    }); 
 }
 
 function changeMonth(dir) { viewDate.setDate(1); viewDate.setMonth(viewDate.getMonth() + dir); render(); }
