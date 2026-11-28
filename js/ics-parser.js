@@ -2,6 +2,7 @@
 // LIVE RSS FEED PARSER (DJ RESERVATIONS)
 // ==========================================
 const RSS_FEED_URL = 'https://www.djreservations.com/RSS.axd?id=651584f5-e268-4f5f-a7df-2d5265c21a9e';
+const EXPECTED_CHANNEL_TITLE = "event listing for all dj's";
 
 function isOnSiteEvent(data) {
     return false;
@@ -36,8 +37,30 @@ function formatDjName(rawName) {
     return trimmed;
 }
 
+function isValidDjReservationsRss(xmlText) {
+    if (!xmlText || !xmlText.includes('<rss')) return false;
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(xmlText, "text/xml");
+    const channelTitle = xmlDoc.querySelector("channel > title")?.textContent?.trim().toLowerCase() || "";
+    return channelTitle.includes(EXPECTED_CHANNEL_TITLE) || xmlDoc.querySelectorAll("item").length > 0;
+}
+
 async function fetchRssXml() {
-    // 1. Try direct browser fetch
+    // 1. Primary: Google Apps Script Proxy (Bypasses browser CORS & login loop)
+    try {
+        const proxyUrl = `${scriptURL}?action=getRSS&t=${Date.now()}`;
+        const res = await fetch(proxyUrl, { redirect: 'follow' });
+        if (res.ok) {
+            const text = await res.text();
+            if (isValidDjReservationsRss(text)) {
+                return text;
+            }
+        }
+    } catch (err) {
+        console.warn("Apps Script RSS proxy failed:", err);
+    }
+
+    // 2. Secondary: Direct browser fetch (works if CORS headers allow)
     try {
         const res = await fetch(`${RSS_FEED_URL}&t=${Date.now()}`, {
             method: 'GET',
@@ -46,29 +69,15 @@ async function fetchRssXml() {
         });
         if (res.ok) {
             const text = await res.text();
-            if (text.includes('<rss') && text.includes('<item>')) {
+            if (isValidDjReservationsRss(text)) {
                 return text;
             }
         }
     } catch (err) {
-        // Cross-origin blocked or not logged in; try proxy next
+        console.warn("Direct browser fetch blocked by CORS:", err);
     }
 
-    // 2. Try Google Apps Script proxy
-    try {
-        const proxyUrl = `${scriptURL}?action=getRSS&t=${Date.now()}`;
-        const res = await fetch(proxyUrl, { redirect: 'follow' });
-        if (res.ok) {
-            const text = await res.text();
-            if (text.includes('<rss') && text.includes('<item>')) {
-                return text;
-            }
-        }
-    } catch (err) {
-        // Proxy failed
-    }
-
-    throw new Error("LOGIN_REQUIRED");
+    throw new Error("RSS_UNREACHABLE");
 }
 
 async function loadIcalData(throwOnFail = false) {
@@ -87,6 +96,11 @@ async function loadIcalData(throwOnFail = false) {
     // Parse RSS XML & HTML Description Tables
     const parser = new DOMParser();
     const xmlDoc = parser.parseFromString(xmlText, "text/xml");
+    
+    // Verify channel title matches "Event listing for all DJ's"
+    const channelTitle = xmlDoc.querySelector("channel > title")?.textContent?.trim() || "";
+    console.log("Loaded RSS Channel:", channelTitle);
+
     const items = Array.from(xmlDoc.querySelectorAll("item"));
     const events = [];
 
